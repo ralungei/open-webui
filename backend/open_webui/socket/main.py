@@ -718,6 +718,7 @@ def get_event_call(request_info):
                 "data": event_data,
             },
             to=request_info["session_id"],
+            timeout=480,
         )
         return response
 
