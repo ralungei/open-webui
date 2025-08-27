@@ -102,6 +102,7 @@ from open_webui.models.functions import Functions
 from open_webui.models.models import Models
 from open_webui.models.users import UserModel, Users
 from open_webui.models.chats import Chats
+from open_webui.utils.misc import get_message_list
 
 from open_webui.config import (
     # Ollama
@@ -1493,15 +1494,53 @@ async def chat_completion(
                 request, form_data, user, metadata, model
             )
 
+            # Retrieve complete messages from DB if chat_id and message_id exist
+            messages = form_data.get('messages', [])
+            if metadata.get("chat_id") and metadata.get("message_id"):
+                try:
+                    message_map = Chats.get_messages_by_chat_id(metadata["chat_id"])
+                    if message_map:
+                        messages = get_message_list(message_map, metadata["message_id"])
+                except Exception:
+                    pass
+            
+            # Process sources from assistant messages to include tool context
+            messages_to_insert = []
+            for i, message in enumerate(messages):
+                if message.get('role') == 'assistant' and message.get('sources'):
+                    for source in message.get('sources', []):
+                        if source.get('tool_result') and source.get('metadata'):
+                            metadata_item = source.get('metadata', [{}])[0]
+                            source_name = metadata_item.get('source', '')
+                            
+                            if source_name.startswith('TOOL:'):
+                                tool_name = source_name.split('/')[-1]
+                                tool_params = metadata_item.get('parameters', {})
+                                tool_result = source.get('document', [''])[0]
+                                
+                                messages_to_insert.append((i, {
+                                    "role": "assistant",
+                                    "content": f"I used the {tool_name} tool with: {json.dumps(tool_params)}"
+                                }))
+                                messages_to_insert.append((i, {
+                                    "role": "assistant", 
+                                    "content": f"Tool result: {tool_result}"
+                                }))
+                                break
+            
+            # Insert tool context messages in reverse order to maintain indices
+            for index, new_message in reversed(messages_to_insert):
+                messages.insert(index, new_message)
+            
+            form_data['messages'] = messages
+            
             response = await chat_completion_handler(request, form_data, user)
             if metadata.get("chat_id") and metadata.get("message_id"):
                 try:
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
                         metadata["message_id"],
-                        {
-                            "model": model_id,
-                        },
+                        {"model": model_id},
                     )
                 except:
                     pass
@@ -1521,14 +1560,11 @@ async def chat_completion(
         except Exception as e:
             log.debug(f"Error processing chat payload: {e}")
             if metadata.get("chat_id") and metadata.get("message_id"):
-                # Update the chat message with the error
                 try:
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
                         metadata["message_id"],
-                        {
-                            "error": {"content": str(e)},
-                        },
+                        {"error": {"content": str(e)}},
                     )
                 except:
                     pass
