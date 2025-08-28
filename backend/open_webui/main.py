@@ -1494,17 +1494,31 @@ async def chat_completion(
                 request, form_data, user, metadata, model
             )
 
-            # Retrieve complete messages from DB if chat_id and message_id exist
             messages = form_data.get('messages', [])
+            
             if metadata.get("chat_id") and metadata.get("message_id"):
                 try:
                     message_map = Chats.get_messages_by_chat_id(metadata["chat_id"])
                     if message_map:
-                        messages = get_message_list(message_map, metadata["message_id"])
+                        db_messages = get_message_list(message_map, metadata["message_id"])
+                        cleaned_db_messages = []
+                        for msg in db_messages:
+                            cleaned_msg = {
+                                "role": msg.get("role"),
+                                "content": msg.get("content", "")
+                            }
+                            if "sources" in msg:
+                                cleaned_msg["sources"] = msg["sources"]
+                            cleaned_db_messages.append(cleaned_msg)
+                        
+                        # Merge: use DB as base, replace empty assistant with form_data tool output
+                        messages = cleaned_db_messages
+                        if (messages and messages[-1].get("role") == "assistant" and 
+                            not messages[-1].get("content") and form_data.get('messages')):
+                            messages[-1] = form_data.get('messages')[-1]
                 except Exception:
                     pass
             
-            # Process sources from assistant messages to include tool context
             messages_to_insert = []
             for i, message in enumerate(messages):
                 if message.get('role') == 'assistant' and message.get('sources'):
