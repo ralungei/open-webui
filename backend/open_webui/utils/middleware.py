@@ -72,6 +72,7 @@ from open_webui.utils.misc import (
     get_message_list,
     add_or_update_system_message,
     add_or_update_user_message,
+    append_or_update_assistant_message,
     get_last_user_message,
     get_last_assistant_message,
     get_system_message,
@@ -128,13 +129,24 @@ async def chat_completion_tools_handler(
 
     def get_tools_function_calling_payload(messages, task_model_id, content):
         user_message = get_last_user_message(messages)
-        history = "\n".join(
-            f"{message['role'].upper()}: \"\"\"{message['content']}\"\"\""
-            for message in messages[::-1][:4]
-        )
-
+        
+        history_parts = []
+        for message in messages:
+            msg_content = message['content']
+            
+            if 'sources' in message and message['sources']:
+                for source in message['sources']:
+                    if source.get('tool_result'):
+                        tool_name = source['source']['name']
+                        tool_params = source.get('metadata', [{}])[0].get('parameters', {})
+                        tool_output = source.get('document', [''])[0]
+                        msg_content += f"\n[TOOL_CALL: {tool_name} params: {json.dumps(tool_params)}]\n[TOOL_OUTPUT: {tool_output}]"
+            
+            history_parts.append(f"{message['role'].upper()}: \"\"\"{msg_content}\"\"\"")
+        
+        history = "\n".join(history_parts)
         prompt = f"History:\n{history}\nQuery: {user_message}"
-
+        
         return {
             "model": task_model_id,
             "messages": [
@@ -169,6 +181,27 @@ async def chat_completion_tools_handler(
     tools_function_calling_prompt = tools_function_calling_generation_template(
         template, tools_specs
     )
+    
+    messages = body.get('messages', [])
+    if metadata.get("chat_id") and metadata.get("message_id"):
+        try:
+            message_map = Chats.get_messages_by_chat_id(metadata["chat_id"])
+            if message_map:
+                db_messages = get_message_list(message_map, metadata["message_id"])
+                cleaned_db_messages = []
+                for msg in db_messages:
+                    cleaned_msg = {
+                        "role": msg.get("role"),
+                        "content": msg.get("content", "")
+                    }
+                    if "sources" in msg:
+                        cleaned_msg["sources"] = msg["sources"]
+                    cleaned_db_messages.append(cleaned_msg)
+                
+                body["messages"] = cleaned_db_messages
+        except Exception:
+            pass
+    
     payload = get_tools_function_calling_payload(
         body["messages"], task_model_id, tools_function_calling_prompt
     )
@@ -271,7 +304,7 @@ async def chat_completion_tools_handler(
                         }
                     )
                     # Citation is not enabled for this tool
-                    body["messages"] = add_or_update_user_message(
+                    body["messages"] = append_or_update_assistant_message(
                         f"\nTool `{tool_name}` Output: {tool_result}",
                         body["messages"],
                     )
